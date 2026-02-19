@@ -1,0 +1,21 @@
+# Environment secrets — NEVER commit
+.env
+.env.local
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+*.egg
+
+# Meilisearch data directory
+data.ms/
+
+# IDE
+.DS_Store
+.vscode/
+.idea/
