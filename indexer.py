@@ -48,6 +48,26 @@ DOC_TYPE_MAP = {
 }
 
 
+def sanitize_identifier(oai_id):
+    """
+    Sanitize OAI identifier to meet Meilisearch requirements.
+
+    Meilisearch identifiers can only contain: a-z A-Z 0-9 - _
+    OAI identifiers contain colons (:) which must be replaced.
+
+    Args:
+        oai_id: Original OAI identifier (e.g., "oai:espace.etsmtl.ca:1234")
+
+    Returns:
+        str: Sanitized identifier (e.g., "oai-espace.etsmtl.ca-1234")
+
+    Example:
+        >>> sanitize_identifier("oai:espace.etsmtl.ca:1234")
+        'oai-espace.etsmtl.ca-1234'
+    """
+    return oai_id.replace(':', '-')
+
+
 def batch_records(iterable, batch_size=100):
     """
     Batch iterator for Python < 3.12 compatibility.
@@ -198,12 +218,14 @@ def index_records(harvester_generator, progress=True):
             try:
                 if record['deleted']:
                     # Collect deleted record IDs for batch deletion
-                    deleted_ids.append(record['identifier'])
+                    # Sanitize identifier: Meilisearch only allows a-z A-Z 0-9 - _
+                    deleted_ids.append(sanitize_identifier(record['identifier']))
                 else:
                     # Normalize metadata and prepare document
                     normalized = normalize_metadata(record['metadata'])
                     doc = {
-                        'identifier': record['identifier'],
+                        # Sanitize identifier: Meilisearch only allows a-z A-Z 0-9 - _
+                        'identifier': sanitize_identifier(record['identifier']),
                         'datestamp': record['datestamp'],
                         **normalized
                     }
