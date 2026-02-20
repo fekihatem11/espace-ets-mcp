@@ -53,19 +53,19 @@ def sanitize_identifier(oai_id):
     Sanitize OAI identifier to meet Meilisearch requirements.
 
     Meilisearch identifiers can only contain: a-z A-Z 0-9 - _
-    OAI identifiers contain colons (:) which must be replaced.
+    OAI identifiers contain colons (:) and dots (.) which must be replaced.
 
     Args:
         oai_id: Original OAI identifier (e.g., "oai:espace.etsmtl.ca:1234")
 
     Returns:
-        str: Sanitized identifier (e.g., "oai-espace.etsmtl.ca-1234")
+        str: Sanitized identifier (e.g., "oai-espace-etsmtl-ca-1234")
 
     Example:
         >>> sanitize_identifier("oai:espace.etsmtl.ca:1234")
-        'oai-espace.etsmtl.ca-1234'
+        'oai-espace-etsmtl-ca-1234'
     """
-    return oai_id.replace(':', '-')
+    return oai_id.replace(':', '-').replace('.', '-')
 
 
 def batch_records(iterable, batch_size=100):
