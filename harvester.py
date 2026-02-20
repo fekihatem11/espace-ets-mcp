@@ -37,7 +37,8 @@ logger = logging.getLogger(__name__)
 
 def harvest_records(
     endpoint_url: Optional[str] = None,
-    show_progress: bool = True
+    show_progress: bool = True,
+    from_date: Optional[str] = None
 ) -> Generator[dict, None, None]:
     """
     Harvest all OAI-PMH records from ÉTS endpoint as generator.
@@ -48,6 +49,7 @@ def harvest_records(
     Args:
         endpoint_url: OAI-PMH endpoint URL (defaults to OAI_ENDPOINT env var)
         show_progress: Whether to display progress indicators (default True)
+        from_date: Harvest only records with datestamp >= from_date (ISO 8601 format: YYYY-MM-DD or YYYY-MM-DDThh:mm:ssZ). If None, harvest all records from beginning.
 
     Yields:
         dict: Normalized record with structure:
@@ -94,8 +96,15 @@ def harvest_records(
     # Fetch all records with automatic resumption token pagination
     # DO NOT use ignore_deleted=True - Phase 3 needs deletion tracking
     try:
-        records = scythe.list_records(metadata_prefix='oai_dc')
-        logger.info("Starting harvest (metadata_prefix=oai_dc)")
+        records = scythe.list_records(
+            metadata_prefix='oai_dc',
+            from_date=from_date  # None means full harvest, string means incremental
+        )
+
+        if from_date:
+            logger.info(f"Starting incremental harvest from {from_date}")
+        else:
+            logger.info("Starting full harvest (metadata_prefix=oai_dc)")
 
         # Wrap iterator with tqdm for progress tracking (if enabled)
         # No total parameter because OAI-PMH doesn't report total count upfront
