@@ -321,15 +321,18 @@ def verify_indexing():
             return
 
         doc = result.results[0]
+        # Convert document object to dict for easier access
+        doc_dict = doc.__dict__ if hasattr(doc, '__dict__') else doc
+
         print(f"  Sample document fields:")
-        print(f"    - year: {type(doc.get('year')).__name__} = {doc.get('year')}")
-        print(f"    - authors: {type(doc.get('authors')).__name__} = {doc.get('authors')}")
-        print(f"    - document_type: {type(doc.get('document_type')).__name__} = {doc.get('document_type')}")
+        print(f"    - year: {type(doc_dict.get('year')).__name__} = {doc_dict.get('year')}")
+        print(f"    - authors: {type(doc_dict.get('authors')).__name__} = {doc_dict.get('authors')}")
+        print(f"    - document_type: {type(doc_dict.get('document_type')).__name__} = {doc_dict.get('document_type')}")
 
         # Validate types
-        year_ok = isinstance(doc.get('year'), (int, type(None)))
-        authors_ok = isinstance(doc.get('authors'), list)
-        doc_type_ok = isinstance(doc.get('document_type'), str)
+        year_ok = isinstance(doc_dict.get('year'), (int, type(None)))
+        authors_ok = isinstance(doc_dict.get('authors'), list)
+        doc_type_ok = isinstance(doc_dict.get('document_type'), str)
 
         if not (year_ok and authors_ok and doc_type_ok):
             print(f"  ERROR: Field types incorrect (year={year_ok}, authors={authors_ok}, doc_type={doc_type_ok})")
