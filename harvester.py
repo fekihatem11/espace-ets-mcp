@@ -22,6 +22,7 @@ from typing import Generator, Optional
 
 from dotenv import load_dotenv
 from oaipmh_scythe import Scythe
+from tqdm import tqdm
 
 # Configure logging: INFO to stdout, WARNING/ERROR to stderr
 logging.basicConfig(
@@ -96,6 +97,12 @@ def harvest_records(
         records = scythe.list_records(metadataPrefix='oai_dc')
         logger.info("Starting harvest (metadataPrefix=oai_dc)")
 
+        # Wrap iterator with tqdm for progress tracking (if enabled)
+        # No total parameter because OAI-PMH doesn't report total count upfront
+        # tqdm outputs to stderr by default (keeps stdout clean for data piping)
+        if show_progress:
+            records = tqdm(records, desc="Harvesting Espace ÉTS", unit="rec")
+
         for record in records:
             try:
                 # Normalize record to dict structure
@@ -125,10 +132,18 @@ def main():
     deleted_count = 0
 
     try:
-        for record in harvest_records():
+        # Create progress bar manually to update postfix with deleted count
+        records = harvest_records(show_progress=False)
+        progress = tqdm(records, desc="Harvesting Espace ÉTS", unit="rec")
+
+        for record in progress:
             total_records += 1
             if record['deleted']:
                 deleted_count += 1
+
+            # Update progress bar with deleted count every 100 records
+            if total_records % 100 == 0:
+                progress.set_postfix(deleted=deleted_count)
 
     except KeyboardInterrupt:
         logger.info("\nHarvest interrupted by user")
@@ -137,7 +152,7 @@ def main():
         logger.error(f"Harvest failed: {e}")
         sys.exit(1)
 
-    # Print completion summary
+    # Print completion summary (one-liner format)
     duration = time.time() - start_time
     print(f"Harvest complete: {total_records} records ({deleted_count} deleted) in {duration:.1f}s")
 
