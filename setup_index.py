@@ -94,7 +94,7 @@ def setup_index():
 
     # Step 4 — Verify embedder with test document (60s timeout for OpenAI latency)
     test_doc = [{
-        "identifier": "oai:setup-test:0001",
+        "identifier": "oai-setup-test-0001",
         "title": "Embedder Verification Test",
         "creator_name": "Setup Test Author",
         "abstract": "This test document verifies that the OpenAI embedder is configured correctly and vectors are being stored.",
@@ -106,7 +106,7 @@ def setup_index():
     print("Embedder verified: OpenAI was called and vectors were stored")
 
     # Clean up test document
-    task_info = index.delete_document("oai:setup-test:0001")
+    task_info = index.delete_document("oai-setup-test-0001")
     wait(task_info, "delete_document (cleanup test doc)")
 
     # Step 5 — Probe OAI-PMH Identify endpoint (informational — does not exit on failure)
