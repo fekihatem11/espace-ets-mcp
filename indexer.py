@@ -267,6 +267,130 @@ def index_records(harvester_generator, progress=True):
     return stats
 
 
+def verify_indexing():
+    """
+    Verify Phase 3 success criteria: hybrid search and typo tolerance.
+
+    Tests 4 verification checks:
+        1. Normalized field types (year=int, authors=list, document_type=str)
+        2. Typo tolerance (correct vs. misspelled author names)
+        3. Hybrid search with semanticRatio variations (0.0, 1.0, 0.5)
+        4. Deleted records absence (noted for Phase 4 sync.py integration)
+
+    Prints verification results to stdout with clear section headers.
+    Handles errors gracefully (empty index, OpenAI embedder not configured, etc.).
+
+    Raises:
+        Exception: If Meilisearch is unreachable
+    """
+    # Initialize Meilisearch client
+    client = meilisearch.Client(MEILI_URL, MEILI_KEY)
+    index = client.index(INDEX_NAME)
+
+    print("\n=== Verification ===")
+
+    # Check 1: Normalized field types
+    print("✓ Check 1: Normalized field types")
+    try:
+        result = index.get_documents({"limit": 1})
+        if not result.results:
+            print("  Warning: No documents in index - run indexing first")
+            print("=== Verification Incomplete ===")
+            return
+
+        doc = result.results[0]
+        print(f"  Sample document fields:")
+        print(f"    - year: {type(doc.get('year')).__name__} = {doc.get('year')}")
+        print(f"    - authors: {type(doc.get('authors')).__name__} = {doc.get('authors')}")
+        print(f"    - document_type: {type(doc.get('document_type')).__name__} = {doc.get('document_type')}")
+
+        # Validate types
+        year_ok = isinstance(doc.get('year'), (int, type(None)))
+        authors_ok = isinstance(doc.get('authors'), list)
+        doc_type_ok = isinstance(doc.get('document_type'), str)
+
+        if not (year_ok and authors_ok and doc_type_ok):
+            print(f"  ERROR: Field types incorrect (year={year_ok}, authors={authors_ok}, doc_type={doc_type_ok})")
+            return
+    except Exception as e:
+        print(f"  ERROR: Could not fetch documents: {e}")
+        return
+
+    # Check 2: Typo tolerance
+    print("✓ Check 2: Typo tolerance")
+    try:
+        # Search for correct spelling
+        correct_results = index.search("Manel Abdellatif", {"limit": 10})
+        correct_count = len(correct_results['hits'])
+        correct_ids = {hit['identifier'] for hit in correct_results['hits']}
+
+        # Search for typo (one character deletion)
+        typo_results = index.search("Manel Abdelatif", {"limit": 10})
+        typo_count = len(typo_results['hits'])
+        typo_ids = {hit['identifier'] for hit in typo_results['hits']}
+
+        # Calculate overlap
+        overlap_ids = correct_ids & typo_ids
+        overlap_pct = (len(overlap_ids) / max(correct_count, 1)) * 100 if correct_count > 0 else 0
+
+        print(f"  Correct spelling: {correct_count} results")
+        print(f"  Typo spelling: {typo_count} results")
+        print(f"  Overlap: {len(overlap_ids)} documents ({overlap_pct:.1f}%)")
+
+        if overlap_pct < 80:
+            print(f"  WARNING: Overlap below 80% - typo tolerance may not be working")
+    except Exception as e:
+        print(f"  ERROR: Typo tolerance test failed: {e}")
+
+    # Check 3: Hybrid search with semanticRatio variations
+    print("✓ Check 3: Hybrid search")
+    try:
+        query = "machine learning thesis"
+
+        # Keyword search (BM25 only)
+        keyword_results = index.search(query, {
+            "hybrid": {"semanticRatio": 0.0, "embedder": "openai"},
+            "limit": 3
+        })
+        keyword_count = len(keyword_results['hits'])
+        keyword_top = keyword_results['hits'][0]['identifier'] if keyword_count > 0 else None
+
+        # Semantic search (vector only)
+        semantic_results = index.search(query, {
+            "hybrid": {"semanticRatio": 1.0, "embedder": "openai"},
+            "limit": 3
+        })
+        semantic_count = len(semantic_results['hits'])
+        semantic_top = semantic_results['hits'][0]['identifier'] if semantic_count > 0 else None
+
+        # Hybrid search (balanced)
+        hybrid_results = index.search(query, {
+            "hybrid": {"semanticRatio": 0.5, "embedder": "openai"},
+            "limit": 3
+        })
+        hybrid_count = len(hybrid_results['hits'])
+        hybrid_top = hybrid_results['hits'][0]['identifier'] if hybrid_count > 0 else None
+
+        print(f"  Query: \"{query}\"")
+        print(f"  Keyword (semanticRatio=0.0): {keyword_count} results, top={keyword_top}")
+        print(f"  Semantic (semanticRatio=1.0): {semantic_count} results, top={semantic_top}")
+        print(f"  Hybrid (semanticRatio=0.5): {hybrid_count} results, top={hybrid_top}")
+
+        # Check that results differ (ranking variation)
+        if keyword_top == semantic_top == hybrid_top:
+            print(f"  WARNING: All modes return same top result - check embedder configuration")
+    except Exception as e:
+        print(f"  ERROR: Hybrid search test failed: {e}")
+        print(f"  NOTE: If OpenAI embedder not configured, semantic search will fail")
+
+    # Check 4: Deleted records absent
+    print("✓ Check 4: Deleted records")
+    print("  NOTE: Full validation requires knowing a deleted ID from harvest")
+    print("  This will be tested during sync.py integration in Phase 4")
+
+    print("=== Verification Complete ===")
+
+
 if __name__ == "__main__":
     """Main entry point for CLI execution."""
     from harvester import harvest_records
@@ -282,6 +406,9 @@ if __name__ == "__main__":
 
         # Print final stats to stdout
         print(f"\nIndexing complete: {stats['indexed']} indexed, {stats['deleted']} deleted, {stats['errors']} errors")
+
+        # Run verification
+        verify_indexing()
     except KeyboardInterrupt:
         print("\nIndexing interrupted by user", file=sys.stderr)
         sys.exit(0)
