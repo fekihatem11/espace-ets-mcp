@@ -84,7 +84,7 @@ def harvest_records(
 
     # Health check: Identify verb to fail fast if endpoint unreachable
     try:
-        identify = scythe.Identify()
+        identify = scythe.identify()
         logger.info(f"Connected to repository: {identify.repositoryName}")
         logger.info(f"Deleted record policy: {identify.deletedRecord}")
     except Exception as e:
@@ -94,8 +94,8 @@ def harvest_records(
     # Fetch all records with automatic resumption token pagination
     # DO NOT use ignore_deleted=True - Phase 3 needs deletion tracking
     try:
-        records = scythe.list_records(metadataPrefix='oai_dc')
-        logger.info("Starting harvest (metadataPrefix=oai_dc)")
+        records = scythe.list_records(metadata_prefix='oai_dc')
+        logger.info("Starting harvest (metadata_prefix=oai_dc)")
 
         # Wrap iterator with tqdm for progress tracking (if enabled)
         # No total parameter because OAI-PMH doesn't report total count upfront
