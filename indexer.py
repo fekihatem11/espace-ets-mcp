@@ -201,7 +201,7 @@ def index_records(harvester_generator, progress=True):
                     deleted_ids.append(record['identifier'])
                 else:
                     # Normalize metadata and prepare document
-                    normalized = normalize_metadata(record['metadata']['dc'])
+                    normalized = normalize_metadata(record['metadata'])
                     doc = {
                         'identifier': record['identifier'],
                         'datestamp': record['datestamp'],
