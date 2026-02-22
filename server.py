@@ -13,9 +13,9 @@ Uses stdio transport with retry logic for connection resilience.
 Phase 6 MCP server layer consuming Phase 5 query.py library.
 """
 
-from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
-from fastmcp.utilities.logging import get_logger
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.fastmcp.utilities.logging import get_logger
 from typing import Annotated, Optional
 from pydantic import Field
 import sys
@@ -59,18 +59,18 @@ def with_retry(func, max_retries=3):
         except ConnectionError as e:
             if attempt < max_retries - 1:
                 delay = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s
-                logger.warning(f"Connection error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...", file=sys.stderr)
+                logger.warning(f"Connection error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
                 time.sleep(delay)
             else:
-                logger.error(f"Connection failed after {max_retries} attempts: {e}", file=sys.stderr)
+                logger.error(f"Connection failed after {max_retries} attempts: {e}")
                 raise ToolError("Search service temporarily unavailable. Please try again later.")
         except ValueError as e:
             # Invalid parameters — don't retry, fail immediately
-            logger.error(f"Invalid parameters: {e}", file=sys.stderr)
+            logger.error(f"Invalid parameters: {e}")
             raise ToolError(f"Invalid parameters: {e}")
         except Exception as e:
             # Unexpected error — don't retry
-            logger.error(f"Unexpected error: {e}", file=sys.stderr)
+            logger.error(f"Unexpected error: {e}")
             raise ToolError("An error occurred while searching. Please try again.")
 
 
