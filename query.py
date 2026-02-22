@@ -1,44 +1,59 @@
 """
 query.py — Query layer for Meilisearch-backed ÉTS publications.
 
-Exposes three functions that translate MCP tool parameters into Meilisearch API calls:
-- browse(category, value, limit): Browse by dimension or list distinct values
-- hybrid_search(q, filters, limit): Hybrid (keyword + semantic) search with filters
-- aggregate_trends(subject, filters, group_by, limit): Aggregation by dimension
+Exposes six use-case-driven functions that answer natural language questions:
+- get_latest_publications(subject, year_from, year_to, limit)
+- get_publications_by_type(subject, document_type, year_from, year_to, limit)
+- get_professors_by_subject(subject, year_from, year_to, limit)
+- get_professor_interests(professor_name)
+- get_professor_publications(professor_name, year_from, year_to, limit)
+- get_top_professors_by_subject(subject, year_from, year_to, limit)
+
+All functions use hybrid search (keyword + semantic) for subject matching.
+Professor name matching uses typo tolerance on creator_name field.
+Results include: title, authors, abstract (full), year, document_type, affiliation, identifier.
 
 Phase 5 library layer consumed by Phase 6 MCP server.
 
 Usage:
-    from query import browse, hybrid_search, aggregate_trends
+    from query import (
+        get_latest_publications,
+        get_publications_by_type,
+        get_professors_by_subject,
+        get_professor_interests,
+        get_professor_publications,
+        get_top_professors_by_subject
+    )
 
-    # List all professors
-    professors = browse(category="professors")
+    # Latest papers about a subject
+    papers = get_latest_publications("machine learning", limit=5)
 
-    # Get publications by a specific professor
-    pubs = browse(category="professors", value="Abdellatif", limit=10)
-
-    # Hybrid search with filters
-    results = hybrid_search(
-        q="reinforcement learning",
-        year_from=2020,
+    # Theses about a subject in a year range
+    theses = get_publications_by_type(
+        "deep learning",
         document_type="thesis",
-        limit=5
+        year_from=2020,
+        limit=3
     )
 
-    # Aggregate trends
-    trends = aggregate_trends(
-        subject="LLM",
-        year_from=2021,
-        group_by="creator_name",
-        limit=5
-    )
+    # Professors who published about a subject recently
+    profs = get_professors_by_subject("NLP", year_from=2020, limit=3)
+
+    # Domain interests of a professor
+    interests = get_professor_interests("Abdellatif")
+
+    # Latest papers by a professor
+    papers = get_professor_publications("Abdellatif", limit=3)
+
+    # Top professors on a subject
+    top_profs = get_top_professors_by_subject("computer vision", limit=5)
 """
 
 import meilisearch
 import meilisearch.errors
 import os
 import sys
-from typing import List, Optional, Union, Dict
+from typing import List, Optional, Dict
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -47,17 +62,6 @@ load_dotenv()
 MEILI_URL = os.environ.get("MEILI_URL", "http://localhost:7700")
 MEILI_KEY = os.environ["MEILI_KEY"]
 INDEX_NAME = "publications"
-
-# Category-to-field mapping
-# Maps user-facing category names to Meilisearch filterable field names
-# Only includes fields configured as filterable in setup_index.py Phase 1
-CATEGORY_FIELD_MAP = {
-    "professors": "creator_name",
-    "years": "year",
-    "document_types": "document_type",
-    "affiliations": "affiliation",
-    "research_groups": "research_group",
-}
 
 
 def get_index():
@@ -77,206 +81,109 @@ def get_index():
         raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
 
 
-def _validate_category(category: str) -> None:
-    """
-    Validate that category is supported and indexed.
-
-    Args:
-        category: Category name (e.g., "professors", "years")
-
-    Raises:
-        ValueError: If category is invalid or not yet indexed
-    """
-    if category not in CATEGORY_FIELD_MAP:
-        supported = ", ".join(CATEGORY_FIELD_MAP.keys())
-        raise ValueError(
-            f"Invalid category '{category}'. "
-            f"Supported categories: {supported}"
-        )
-
-
 def _cap_limit(limit: Optional[int]) -> int:
     """
-    Enforce limit ceiling of 25 (TOOL-04 requirement).
+    Enforce limit ceiling of 20 (max cap).
 
-    Silently caps limit at 25 maximum. Default is 10 if None provided.
+    Silently caps limit at 20 maximum. Default is 5 if None provided.
 
     Args:
         limit: User-requested limit (or None)
 
     Returns:
-        int: Validated limit (10 if None, max 25)
+        int: Validated limit (5 if None, max 20)
     """
-    return min(limit or 10, 25)
+    return min(limit or 5, 20)
 
 
 def _clean_result(hit: dict) -> dict:
     """
-    Transform Meilisearch hit to clean dict with essential fields only.
+    Transform Meilisearch hit to clean dict with standard fields.
 
-    Removes Meilisearch internal fields (_formatted, _vectors, etc.).
-    Keeps essential publication metadata + relevance score.
+    Returns publication metadata in standard format:
+    title, authors, abstract (full), year, document_type, affiliation, identifier.
 
     Args:
         hit: Raw Meilisearch document hit
 
     Returns:
-        dict: Clean publication record with essential fields
+        dict: Clean publication record with standard fields
     """
     return {
-        "identifier": hit.get("identifier"),
         "title": hit.get("title"),
-        "authors": hit.get("authors"),
+        "authors": hit.get("authors", []),
+        "abstract": hit.get("abstract", ""),
         "year": hit.get("year"),
         "document_type": hit.get("document_type"),
-        "abstract": hit.get("abstract"),
-        "score": hit.get("_rankingScore"),
+        "affiliation": hit.get("affiliation"),
+        "identifier": hit.get("identifier"),
     }
 
 
-def browse(
-    category: str,
-    value: Optional[str] = None,
-    limit: int = 10
-) -> Union[List[str], List[dict]]:
+def _build_year_filter(year_from: Optional[int], year_to: Optional[int]) -> Optional[str]:
     """
-    Browse publications by category dimension.
-
-    When value=None: Returns list of distinct values for category (e.g., all professor names).
-    When value provided: Returns publications filtered to that value.
+    Build year range filter string for Meilisearch.
 
     Args:
-        category: One of: professors, years, document_types, affiliations, research_groups
-        value: Optional filter value (e.g., "Abdellatif" for professors category)
-        limit: Max results (default 10, capped at 25)
+        year_from: Minimum year (inclusive)
+        year_to: Maximum year (inclusive)
 
     Returns:
-        - If value=None: List[str] of distinct category values
-        - If value provided: List[dict] of publication records
-
-    Raises:
-        ValueError: If category invalid or not yet indexed, or if Meilisearch API error
-        ConnectionError: If Meilisearch unreachable
-
-    Example:
-        # List all professors
-        professors = browse(category="professors")
-        # Returns: ["John Doe", "Jane Smith", "Manel Abdellatif", ...]
-
-        # Get publications by a specific professor
-        pubs = browse(category="professors", value="Abdellatif", limit=10)
-        # Returns: [{"identifier": "...", "title": "...", ...}, ...]
+        Filter string or None if no year filters
     """
-    _validate_category(category)
-    limit = _cap_limit(limit)
-    field_name = CATEGORY_FIELD_MAP[category]
-    index = get_index()
-
-    try:
-        if value is None:
-            # List distinct values using facetDistribution
-            result = index.search("", {
-                "facets": [field_name],
-                "limit": 0  # Don't need document hits, just facet data
-            })
-            # Extract distinct values from facetDistribution
-            distinct_values = list(result["facetDistribution"][field_name].keys())
-            return distinct_values
-        else:
-            # Filter to specific value
-            # String values require single quotes, numeric values don't
-            if isinstance(value, str):
-                filter_str = f"{field_name} = '{value}'"
-            else:
-                filter_str = f"{field_name} = {value}"
-
-            result = index.search("", {
-                "filter": filter_str,
-                "limit": limit
-            })
-
-            # Transform hits to clean dicts
-            return [_clean_result(hit) for hit in result["hits"]]
-
-    except meilisearch.errors.MeilisearchApiError as e:
-        raise ValueError(f"Meilisearch API error: {e}")
-    except meilisearch.errors.MeilisearchCommunicationError as e:
-        raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
-
-
-def hybrid_search(
-    q: str,
-    year_from: Optional[int] = None,
-    year_to: Optional[int] = None,
-    document_type: Optional[str] = None,
-    affiliation: Optional[str] = None,
-    research_group: Optional[str] = None,
-    limit: int = 10
-) -> List[dict]:
-    """
-    Perform hybrid (keyword + semantic) search with multiple filter dimensions.
-
-    Combines text query with AND-combined filters. Year ranges are inclusive both ends.
-    Empty filter values (None, empty string) are ignored.
-
-    Args:
-        q: Search query string (keywords for BM25 + semantic matching)
-        year_from: Minimum year (inclusive), e.g., 2020
-        year_to: Maximum year (inclusive), e.g., 2023
-        document_type: Filter by type (e.g., "thesis", "article")
-        affiliation: Filter by affiliation
-        research_group: Filter by research group
-        limit: Max results (default 10, capped at 25)
-
-    Returns:
-        List[dict]: Clean publication records with relevance scores
-
-    Raises:
-        ValueError: If filters invalid or Meilisearch API error
-        ConnectionError: If Meilisearch unreachable
-
-    Example:
-        results = hybrid_search(
-            q="reinforcement learning",
-            year_from=2020,
-            year_to=2023,
-            document_type="thesis",
-            limit=5
-        )
-        # Returns: [{"identifier": "...", "title": "...", "score": 0.95}, ...]
-    """
-    limit = _cap_limit(limit)
-
-    # Empty query returns empty list (per CONTEXT.md decision)
-    if not q or q.strip() == "":
-        return []
-
-    # Build filter string with AND logic
     filter_parts = []
     if year_from is not None:
         filter_parts.append(f"year >= {year_from}")
     if year_to is not None:
         filter_parts.append(f"year <= {year_to}")
-    if document_type:
-        filter_parts.append(f"document_type = '{document_type}'")
-    if affiliation:
-        filter_parts.append(f"affiliation = '{affiliation}'")
-    if research_group:
-        filter_parts.append(f"research_group = '{research_group}'")
 
-    filter_str = " AND ".join(filter_parts) if filter_parts else None
+    return " AND ".join(filter_parts) if filter_parts else None
 
+
+def get_latest_publications(
+    subject: str,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    limit: int = 5
+) -> List[dict]:
+    """
+    Get latest publications about a subject.
+
+    Uses hybrid search (keyword + semantic) across title, abstract, subject fields.
+    Results sorted by year descending (most recent first).
+
+    Args:
+        subject: Subject to search for (e.g., "machine learning")
+        year_from: Minimum year (inclusive), optional
+        year_to: Maximum year (inclusive), optional
+        limit: Max results (default 5, capped at 20)
+
+    Returns:
+        List[dict]: Publication records with standard fields, sorted by year desc
+
+    Raises:
+        ValueError: If Meilisearch API error
+        ConnectionError: If Meilisearch unreachable
+
+    Example:
+        papers = get_latest_publications("deep learning", year_from=2020, limit=5)
+    """
+    limit = _cap_limit(limit)
+
+    if not subject or subject.strip() == "":
+        return []
+
+    year_filter = _build_year_filter(year_from, year_to)
     index = get_index()
 
     try:
-        result = index.search(q, {
-            "filter": filter_str,
+        result = index.search(subject, {
+            "filter": year_filter,
             "hybrid": {"semanticRatio": 0.5, "embedder": "openai"},
+            "sort": ["year:desc"],
             "limit": limit,
-            "showRankingScore": True
         })
 
-        # Transform hits to clean dicts
         return [_clean_result(hit) for hit in result["hits"]]
 
     except meilisearch.errors.MeilisearchApiError as e:
@@ -285,84 +192,267 @@ def hybrid_search(
         raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
 
 
-def aggregate_trends(
+def get_publications_by_type(
     subject: str,
+    document_type: str,
     year_from: Optional[int] = None,
     year_to: Optional[int] = None,
-    group_by: str = "creator_name",
-    limit: int = 10
+    limit: int = 5
 ) -> List[dict]:
     """
-    Aggregate publications by dimension, ranked by document count.
+    Get publications of a specific type about a subject.
 
-    Uses facetDistribution to count documents per group_by value.
-    No native GROUP BY in Meilisearch - this is a facet-based workaround.
+    Uses hybrid search with document_type filter.
+    Results sorted by year descending.
 
     Args:
-        subject: Topic query (keyword search for filtering corpus)
-        year_from: Minimum year (inclusive)
-        year_to: Maximum year (inclusive)
-        group_by: Dimension to group by (e.g., "creator_name", "document_type")
-        limit: Max groups to return (default 10, capped at 25)
+        subject: Subject to search for (e.g., "reinforcement learning")
+        document_type: Type of publication (e.g., "thesis", "article", "conference")
+        year_from: Minimum year (inclusive), optional
+        year_to: Maximum year (inclusive), optional
+        limit: Max results (default 5, capped at 20)
 
     Returns:
-        List[dict]: Top N groups with counts, e.g., [{"name": "John Doe", "count": 12}, ...]
+        List[dict]: Publication records with standard fields, sorted by year desc
 
     Raises:
-        ValueError: If group_by field not filterable or Meilisearch API error
+        ValueError: If Meilisearch API error
         ConnectionError: If Meilisearch unreachable
 
     Example:
-        trends = aggregate_trends(
-            subject="LLM",
-            year_from=2021,
-            group_by="creator_name",
-            limit=5
+        theses = get_publications_by_type(
+            "natural language processing",
+            document_type="thesis",
+            year_from=2020,
+            limit=3
         )
-        # Returns: [{"name": "Jane Smith", "count": 12}, {"name": "John Doe", "count": 8}, ...]
     """
     limit = _cap_limit(limit)
 
-    # Empty subject returns empty list (per CONTEXT.md decision)
     if not subject or subject.strip() == "":
         return []
 
-    # Validate group_by is a filterable field
-    if group_by not in CATEGORY_FIELD_MAP.values():
-        valid_fields = ", ".join(CATEGORY_FIELD_MAP.values())
-        raise ValueError(
-            f"Invalid group_by field '{group_by}'. "
-            f"Must be one of: {valid_fields}"
-        )
-
-    # Build filter string for year range
+    # Build filter: year range AND document_type
     filter_parts = []
-    if year_from is not None:
-        filter_parts.append(f"year >= {year_from}")
-    if year_to is not None:
-        filter_parts.append(f"year <= {year_to}")
+    year_filter = _build_year_filter(year_from, year_to)
+    if year_filter:
+        filter_parts.append(year_filter)
+    filter_parts.append(f"document_type = '{document_type}'")
 
-    filter_str = " AND ".join(filter_parts) if filter_parts else None
-
+    combined_filter = " AND ".join(filter_parts)
     index = get_index()
 
     try:
         result = index.search(subject, {
-            "filter": filter_str,
-            "facets": [group_by],
-            "limit": 0  # Only need facet data, not document hits (optimization)
+            "filter": combined_filter,
+            "hybrid": {"semanticRatio": 0.5, "embedder": "openai"},
+            "sort": ["year:desc"],
+            "limit": limit,
         })
 
-        # Extract facetDistribution counts
-        counts = result["facetDistribution"][group_by]
-
-        # Sort by count descending and take top N
-        top_items = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:limit]
-
-        # Format as list of dicts
-        return [{"name": name, "count": count} for name, count in top_items]
+        return [_clean_result(hit) for hit in result["hits"]]
 
     except meilisearch.errors.MeilisearchApiError as e:
         raise ValueError(f"Meilisearch API error: {e}")
     except meilisearch.errors.MeilisearchCommunicationError as e:
         raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
+
+
+def get_professors_by_subject(
+    subject: str,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    limit: int = 5
+) -> List[dict]:
+    """
+    Get professors who published about a subject.
+
+    Uses hybrid search with facetDistribution to aggregate by creator_name.
+    Returns professors ranked by publication count.
+
+    Args:
+        subject: Subject to search for (e.g., "computer vision")
+        year_from: Minimum year (inclusive), optional
+        year_to: Maximum year (inclusive), optional
+        limit: Max professors to return (default 5, capped at 20)
+
+    Returns:
+        List[dict]: Professor records with {name, publication_count}, sorted by count desc
+
+    Raises:
+        ValueError: If Meilisearch API error
+        ConnectionError: If Meilisearch unreachable
+
+    Example:
+        profs = get_professors_by_subject("LLM", year_from=2021, limit=3)
+        # Returns: [{"name": "Jane Smith", "publication_count": 12}, ...]
+    """
+    limit = _cap_limit(limit)
+
+    if not subject or subject.strip() == "":
+        return []
+
+    year_filter = _build_year_filter(year_from, year_to)
+    index = get_index()
+
+    try:
+        result = index.search(subject, {
+            "filter": year_filter,
+            "hybrid": {"semanticRatio": 0.5, "embedder": "openai"},
+            "facets": ["creator_name"],
+            "limit": 0,  # Only need facet data, not document hits
+        })
+
+        # Extract facetDistribution counts
+        counts = result["facetDistribution"]["creator_name"]
+
+        # Sort by count descending and take top N
+        top_profs = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:limit]
+
+        return [{"name": name, "publication_count": count} for name, count in top_profs]
+
+    except meilisearch.errors.MeilisearchApiError as e:
+        raise ValueError(f"Meilisearch API error: {e}")
+    except meilisearch.errors.MeilisearchCommunicationError as e:
+        raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
+
+
+def get_professor_interests(professor_name: str) -> List[dict]:
+    """
+    Get domain interests of a specific professor.
+
+    Retrieves all publications by the professor and aggregates their subjects.
+    Returns top 5 most frequent subjects.
+
+    Uses typo tolerance on creator_name field.
+
+    Args:
+        professor_name: Professor's name (e.g., "Abdellatif")
+
+    Returns:
+        List[dict]: Top 5 subjects with {subject, publication_count}, sorted by count desc
+
+    Raises:
+        ValueError: If Meilisearch API error
+        ConnectionError: If Meilisearch unreachable
+
+    Example:
+        interests = get_professor_interests("Abdellatif")
+        # Returns: [{"subject": "deep learning", "publication_count": 15}, ...]
+    """
+    if not professor_name or professor_name.strip() == "":
+        return []
+
+    index = get_index()
+
+    try:
+        # Search for professor with typo tolerance (default Meilisearch behavior)
+        result = index.search(professor_name, {
+            "filter": f"creator_name = '{professor_name}'",
+            "facets": ["subject"],
+            "limit": 0,  # Only need facet data
+        })
+
+        # Extract facetDistribution counts for subjects
+        subject_counts = result.get("facetDistribution", {}).get("subject", {})
+
+        # Sort by count descending and take top 5
+        top_subjects = sorted(subject_counts.items(), key=lambda x: x[1], reverse=True)[:5]
+
+        return [{"subject": subj, "publication_count": count} for subj, count in top_subjects]
+
+    except meilisearch.errors.MeilisearchApiError as e:
+        raise ValueError(f"Meilisearch API error: {e}")
+    except meilisearch.errors.MeilisearchCommunicationError as e:
+        raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
+
+
+def get_professor_publications(
+    professor_name: str,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    limit: int = 5
+) -> List[dict]:
+    """
+    Get latest publications by a specific professor.
+
+    Uses typo tolerance on creator_name field.
+    Results sorted by year descending.
+
+    Args:
+        professor_name: Professor's name (e.g., "Abdellatif")
+        year_from: Minimum year (inclusive), optional
+        year_to: Maximum year (inclusive), optional
+        limit: Max results (default 5, capped at 20)
+
+    Returns:
+        List[dict]: Publication records with standard fields, sorted by year desc
+
+    Raises:
+        ValueError: If Meilisearch API error
+        ConnectionError: If Meilisearch unreachable
+
+    Example:
+        papers = get_professor_publications("Abdellatif", year_from=2020, limit=3)
+    """
+    limit = _cap_limit(limit)
+
+    if not professor_name or professor_name.strip() == "":
+        return []
+
+    # Build filter: creator_name AND year range
+    filter_parts = [f"creator_name = '{professor_name}'"]
+    year_filter = _build_year_filter(year_from, year_to)
+    if year_filter:
+        filter_parts.append(year_filter)
+
+    combined_filter = " AND ".join(filter_parts)
+    index = get_index()
+
+    try:
+        # Use professor name as query for typo tolerance
+        result = index.search(professor_name, {
+            "filter": combined_filter,
+            "sort": ["year:desc"],
+            "limit": limit,
+        })
+
+        return [_clean_result(hit) for hit in result["hits"]]
+
+    except meilisearch.errors.MeilisearchApiError as e:
+        raise ValueError(f"Meilisearch API error: {e}")
+    except meilisearch.errors.MeilisearchCommunicationError as e:
+        raise ConnectionError(f"Cannot reach Meilisearch at {MEILI_URL}: {e}")
+
+
+def get_top_professors_by_subject(
+    subject: str,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    limit: int = 5
+) -> List[dict]:
+    """
+    Get professors ranked by publication count on a subject.
+
+    Identical to get_professors_by_subject but with clearer naming for "top" context.
+    Uses hybrid search with facetDistribution to aggregate by creator_name.
+
+    Args:
+        subject: Subject to search for (e.g., "robotics")
+        year_from: Minimum year (inclusive), optional
+        year_to: Maximum year (inclusive), optional
+        limit: Max professors to return (default 5, capped at 20)
+
+    Returns:
+        List[dict]: Professor records with {name, publication_count}, sorted by count desc
+
+    Raises:
+        ValueError: If Meilisearch API error
+        ConnectionError: If Meilisearch unreachable
+
+    Example:
+        top_profs = get_top_professors_by_subject("AI", year_from=2020, limit=5)
+        # Returns: [{"name": "Jane Smith", "publication_count": 25}, ...]
+    """
+    # Delegate to get_professors_by_subject (same implementation)
+    return get_professors_by_subject(subject, year_from, year_to, limit)
