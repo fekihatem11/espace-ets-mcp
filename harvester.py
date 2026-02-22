@@ -96,10 +96,13 @@ def harvest_records(
     # Fetch all records with automatic resumption token pagination
     # DO NOT use ignore_deleted=True - Phase 3 needs deletion tracking
     try:
-        records = scythe.list_records(
-            metadata_prefix='oai_dc',
-            from_date=from_date  # None means full harvest, string means incremental
-        )
+        # Note: OAI-PMH uses 'from' parameter, but it's a Python keyword
+        # oaipmh-scythe uses 'from_' as the parameter name
+        kwargs = {'metadata_prefix': 'oai_dc'}
+        if from_date:
+            kwargs['from_'] = from_date
+
+        records = scythe.list_records(**kwargs)
 
         if from_date:
             logger.info(f"Starting incremental harvest from {from_date}")
