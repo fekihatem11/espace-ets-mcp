@@ -408,16 +408,21 @@ def get_professor_publications(
     try:
         # Use professor name as query for typo tolerance
         # Note: No creator_name filter - search query finds professor in creator_name field
+        # Use larger limit to capture all publications (Meilisearch ranks first-author matches higher)
+        # Then sort by year in Python
         search_params = {
-            "sort": ["year:desc"],
-            "limit": limit,
+            "limit": 100,  # Increased to capture co-author publications
         }
         if year_filter:
             search_params["filter"] = year_filter
 
         result = index.search(professor_name, search_params)
 
-        return [_clean_result(hit) for hit in result["hits"]]
+        # Sort results by year descending in Python (after Meilisearch relevance filtering)
+        hits = sorted(result["hits"], key=lambda x: x.get("year", 0), reverse=True)
+
+        # Return only requested limit
+        return [_clean_result(hit) for hit in hits[:limit]]
 
     except meilisearch.errors.MeilisearchApiError as e:
         raise ValueError(f"Meilisearch API error: {e}")
