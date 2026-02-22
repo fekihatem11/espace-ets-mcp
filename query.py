@@ -348,8 +348,8 @@ def get_professor_interests(professor_name: str) -> List[dict]:
 
     try:
         # Search for professor with typo tolerance (default Meilisearch behavior)
+        # Note: No filter - rely on search to find professor in creator_name field
         result = index.search(professor_name, {
-            "filter": f"creator_name = '{professor_name}'",
             "facets": ["subject"],
             "limit": 0,  # Only need facet data
         })
@@ -401,22 +401,21 @@ def get_professor_publications(
     if not professor_name or professor_name.strip() == "":
         return []
 
-    # Build filter: creator_name AND year range
-    filter_parts = [f"creator_name = '{professor_name}'"]
+    # Build filter for year range only (no creator_name filter - rely on search query)
     year_filter = _build_year_filter(year_from, year_to)
-    if year_filter:
-        filter_parts.append(year_filter)
-
-    combined_filter = " AND ".join(filter_parts)
     index = get_index()
 
     try:
         # Use professor name as query for typo tolerance
-        result = index.search(professor_name, {
-            "filter": combined_filter,
+        # Note: No creator_name filter - search query finds professor in creator_name field
+        search_params = {
             "sort": ["year:desc"],
             "limit": limit,
-        })
+        }
+        if year_filter:
+            search_params["filter"] = year_filter
+
+        result = index.search(professor_name, search_params)
 
         return [_clean_result(hit) for hit in result["hits"]]
 
