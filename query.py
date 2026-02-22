@@ -101,7 +101,7 @@ def _clean_result(hit: dict) -> dict:
     Transform Meilisearch hit to clean dict with standard fields.
 
     Returns publication metadata in standard format:
-    title, authors, abstract (full), year, document_type, affiliation, identifier.
+    title, authors, abstract (full), year, document_type, affiliation, identifier, url.
 
     Args:
         hit: Raw Meilisearch document hit
@@ -117,6 +117,7 @@ def _clean_result(hit: dict) -> dict:
         "document_type": hit.get("document_type"),
         "affiliation": hit.get("affiliation"),
         "identifier": hit.get("identifier"),
+        "url": hit.get("url"),
     }
 
 

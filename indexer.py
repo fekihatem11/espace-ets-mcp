@@ -137,6 +137,7 @@ def normalize_metadata(dc_metadata):
     doc_type = dc_metadata.get('type', [''])[0]
     subjects = dc_metadata.get('subject', [])
     description = dc_metadata.get('description', [''])[0]
+    relations = dc_metadata.get('relation', [])
 
     # Extract year from ISO 8601 date string (YYYY, YYYY-MM-DD, etc.)
     year = None
@@ -152,6 +153,9 @@ def normalize_metadata(dc_metadata):
     doc_type_lower = doc_type.lower() if doc_type else 'unknown'
     doc_type_normalized = DOC_TYPE_MAP.get(doc_type_lower, doc_type_lower)
 
+    # Extract URL from relation field (first element, typically the canonical URL)
+    url = relations[0] if relations else None
+
     return {
         'title': title,
         'creator_name': '; '.join(creators),  # Searchable concatenated string
@@ -160,6 +164,7 @@ def normalize_metadata(dc_metadata):
         'document_type': doc_type_normalized,  # Normalized lowercase string
         'subject': '; '.join(subjects),        # Searchable concatenated string
         'abstract': description,               # Full text abstract
+        'url': url,                            # Publication URL from dc:relation
     }
 
 
