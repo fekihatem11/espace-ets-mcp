@@ -324,11 +324,10 @@ def get_professor_interests(professor_name: str) -> List[dict]:
 
     Retrieves all publications by the professor and aggregates their subjects.
     Returns top 5 most frequent subjects.
-
-    Uses typo tolerance on creator_name field.
+    Filters out false positives by verifying professor name appears in authors.
 
     Args:
-        professor_name: Professor's name (e.g., "Abdellatif")
+        professor_name: Professor's name (e.g., "Abdellatif" or "Mohammed Sayagh")
 
     Returns:
         List[dict]: Top 5 subjects with {subject, publication_count}, sorted by count desc
@@ -349,13 +348,30 @@ def get_professor_interests(professor_name: str) -> List[dict]:
     try:
         # Search for professor with typo tolerance (default Meilisearch behavior)
         # Note: No filter - rely on search to find professor in creator_name field
+        # Get more results to post-filter false positives
         result = index.search(professor_name, {
-            "facets": ["subject"],
-            "limit": 0,  # Only need facet data
+            "limit": 100,  # Get enough results for accurate interest aggregation
+            "attributesToRetrieve": ["subject", "authors"],
         })
 
-        # Extract facetDistribution counts for subjects
-        subject_counts = result.get("facetDistribution", {}).get("subject", {})
+        # Post-filter: Remove false positives
+        name_words = set(professor_name.lower().split())
+        filtered_hits = []
+
+        for hit in result["hits"]:
+            authors_text = ' '.join(hit.get("authors", [])).lower()
+            if all(word in authors_text for word in name_words):
+                filtered_hits.append(hit)
+
+        # Aggregate subjects from filtered results
+        subject_counts = {}
+        for hit in filtered_hits:
+            subjects = hit.get("subject", [])
+            if isinstance(subjects, list):
+                for subj in subjects:
+                    subject_counts[subj] = subject_counts.get(subj, 0) + 1
+            elif isinstance(subjects, str) and subjects:
+                subject_counts[subjects] = subject_counts.get(subjects, 0) + 1
 
         # Sort by count descending and take top 5
         top_subjects = sorted(subject_counts.items(), key=lambda x: x[1], reverse=True)[:5]
@@ -379,9 +395,10 @@ def get_professor_publications(
 
     Uses typo tolerance on creator_name field.
     Results sorted by year descending.
+    Filters out false positives by verifying professor name appears in authors list.
 
     Args:
-        professor_name: Professor's name (e.g., "Abdellatif")
+        professor_name: Professor's name (e.g., "Abdellatif" or "Mohammed Sayagh")
         year_from: Minimum year (inclusive), optional
         year_to: Maximum year (inclusive), optional
         limit: Max results (default 5, capped at 20)
@@ -418,8 +435,20 @@ def get_professor_publications(
 
         result = index.search(professor_name, search_params)
 
+        # Post-filter: Remove false positives by checking if ANY word from professor_name
+        # appears in the authors list (case-insensitive, handles multi-word names)
+        name_words = set(professor_name.lower().split())
+        filtered_hits = []
+
+        for hit in result["hits"]:
+            # Check if professor name words appear in the authors list
+            authors_text = ' '.join(hit.get("authors", [])).lower()
+            # Require ALL words from the query to appear in authors (e.g., "Mohammed" AND "Sayagh")
+            if all(word in authors_text for word in name_words):
+                filtered_hits.append(hit)
+
         # Sort results by year descending in Python (after Meilisearch relevance filtering)
-        hits = sorted(result["hits"], key=lambda x: x.get("year", 0), reverse=True)
+        hits = sorted(filtered_hits, key=lambda x: x.get("year", 0), reverse=True)
 
         # Return only requested limit
         return [_clean_result(hit) for hit in hits[:limit]]
