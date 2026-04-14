@@ -15,6 +15,26 @@ venv/
 # Meilisearch data directory
 data.ms/
 
+# Runtime state
+state.json
+
+# Logs
+*.log
+harvest_espace2_log.txt
+sync_reindex.log
+
+# Meilisearch dumps
+dumps/
+
+# Local dev / planning
+.claude/
+.planning/
+docs/
+tuto/
+prd.md
+presentation.md
+CLAUDE.md
+
 # IDE
 .DS_Store
 .vscode/
